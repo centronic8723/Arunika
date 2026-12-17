@@ -170,8 +170,8 @@ const plots = new Array(9).fill(1);
 let mobs = [], mobId = 1, spawnT = 3, evT = 600, evK = 1;
 const EVS = [[60, -18, 'Air Mancur'], [-18, 12, 'Alun Desa'], [30, 62, 'Pantai Kelapa'], [-30, -12, 'Tepi Danau']];
 const mkBoss = (k, x, z, hp, leash, slam, rsp) => ({ k, hx: x, hz: z, x, z, hp, max: hp, leash, slam, rsp, dead: false, respawn: 0, cd: 2, tele: 0, shot: 2, h: .8, hit: new Set() });
-const boss = mkBoss(0, -98, -96, 1200, 15, 20, 300);   // Raja Bara
-const boss2 = mkBoss(1, -62, 188, 1800, 13, 24, 420);   // Ratu Salju di Pulau Beku
+const boss = mkBoss(0, -98, -96, 6000, 15, 45, 300);   // Raja Bara
+const boss2 = mkBoss(1, -62, 188, 9000, 13, 55, 420);   // Ratu Salju di Pulau Beku
 
 const MAX_PLAYERS = 40;
 const players = new Map();
@@ -297,7 +297,7 @@ wss.on('connection', (ws) => {
       p.h = num(d.h, -10, 10); p.s = num(d.s, 0, 40); p.m = num(d.m, 0, 4) | 0;
     } else if (d.t === 'h') {                   // pemain memukul monster / bos
       if (!p.ok || ++p.hits > 14) return;
-      const dmg = Math.round(num(d.d, 1, 150));
+      const dmg = Math.round(num(d.d, 1, 400));
       if (d.i === 'b' || d.i === 'b2') {
         const B = d.i === 'b' ? boss : boss2;
         if (B.dead || Math.hypot(p.x - B.x, p.z - B.z) > 40) return;
