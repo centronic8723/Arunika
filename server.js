@@ -119,15 +119,6 @@ app.post('/api/save', wrap(async (req, res) => {
 }));
 
 app.get('/api/race', wrap(async (req, res) => res.json({ top: await raceTop() })));
-app.post('/api/race', wrap(async (req, res) => {
-  const key = readToken(req.body && req.body.token);
-  const u = key && await getUser(key);
-  if (!u) return res.status(401).json({ error: 'Sesi habis, masuk lagi.' });
-  const ms = Math.round(Number(req.body.ms));
-  if (!(ms >= 12000 && ms <= 3600000)) return res.status(400).json({ error: 'Waktu tidak valid.' });
-  await raceSet(u.display, ms);
-  res.json({ top: await raceTop() });
-}));
 
 /* ---------------- dunia bersama ---------------- */
 const LAKE = { x: -58, z: -34 };
@@ -178,7 +169,9 @@ const W = { tod: 8.5, day: 1, rain: 0, rainT: 150 };
 const plots = new Array(9).fill(1);
 let mobs = [], mobId = 1, spawnT = 3, evT = 600, evK = 1;
 const EVS = [[60, -18, 'Air Mancur'], [-18, 12, 'Alun Desa'], [30, 62, 'Pantai Kelapa'], [-30, -12, 'Tepi Danau']];
-const boss = { hx: -98, hz: -96, x: -98, z: -96, hp: 1200, max: 1200, dead: false, respawn: 0, cd: 2, tele: 0, shot: 2, h: .8, hit: new Set() };
+const mkBoss = (k, x, z, hp, leash, slam, rsp) => ({ k, hx: x, hz: z, x, z, hp, max: hp, leash, slam, rsp, dead: false, respawn: 0, cd: 2, tele: 0, shot: 2, h: .8, hit: new Set() });
+const boss = mkBoss(0, -98, -96, 1200, 15, 20, 300);   // Raja Bara
+const boss2 = mkBoss(1, -62, 188, 1800, 13, 24, 420);   // Ratu Salju di Pulau Beku
 
 const MAX_PLAYERS = 40;
 const players = new Map();
@@ -247,33 +240,35 @@ function tick() {
       else { const mv = moveMob(m, m.x + dx / d * 1.3 * dt, m.z + dz / d * 1.3 * dt); m.stuck = mv < 1.3 * dt * .35 ? m.stuck + dt : 0; m.h = Math.atan2(dx, dz); }
     }
   }
-  // bos
-  const b = boss;
+  bossTick(boss, dt); bossTick(boss2, dt);
+}
+function bossTick(b, dt) {
   if (b.dead) { b.respawn -= dt; if (b.respawn <= 0) { b.dead = false; b.hp = b.max; b.x = b.hx; b.z = b.hz; b.hit.clear(); } return; }
   const t = nearest(b.x, b.z, 24);
   if (t) {
     const dx = t.p.x - b.x, dz = t.p.z - b.z, d = t.d || .001;
     b.h = Math.atan2(dx, dz);
-    if (d > 4 && b.tele <= 0) { const nx = b.x + dx / d * 2.7 * dt, nz = b.z + dz / d * 2.7 * dt; if (Math.hypot(nx - b.hx, nz - b.hz) < 15) { b.x = nx; b.z = nz; } }
+    if (d > 4 && b.tele <= 0) { const nx = b.x + dx / d * 2.7 * dt, nz = b.z + dz / d * 2.7 * dt; if (Math.hypot(nx - b.hx, nz - b.hz) < b.leash) { b.x = nx; b.z = nz; } }
     b.cd -= dt; b.shot -= dt;
     if (b.tele > 0) {
       b.tele -= dt;
-      if (b.tele <= 0) { cast({ t: 'sl', x: +b.x.toFixed(1), z: +b.z.toFixed(1) }); for (const p of players.values()) if (p.ok && p.m < 2 && Math.hypot(p.x - b.x, p.z - b.z) < 6) send(p, { t: 'hu', d: 20 }); }
+      if (b.tele <= 0) { cast({ t: 'sl', k: b.k, x: +b.x.toFixed(1), z: +b.z.toFixed(1) }); for (const p of players.values()) if (p.ok && p.m < 2 && Math.hypot(p.x - b.x, p.z - b.z) < 6) send(p, { t: 'hu', d: b.slam }); }
     } else if (d < 5.2 && b.cd <= 0) { b.cd = 2.4; b.tele = .7; }
-    else if (d >= 5.2 && b.shot <= 0) { b.shot = b.hp < b.max * .4 ? 1.3 : 2.2; cast({ t: 'fb', x: +b.x.toFixed(1), z: +b.z.toFixed(1), tx: +t.p.x.toFixed(1), tz: +t.p.z.toFixed(1) }); }
+    else if (d >= 5.2 && b.shot <= 0) { b.shot = b.hp < b.max * .4 ? 1.3 : 2.2; cast({ t: 'fb', k: b.k, x: +b.x.toFixed(1), z: +b.z.toFixed(1), tx: +t.p.x.toFixed(1), tz: +t.p.z.toFixed(1) }); }
   } else if (!nearest(b.x, b.z, 44) && b.hp < b.max) { b.hp = Math.min(b.max, b.hp + 60 * dt); b.x += (b.hx - b.x) * dt; b.z += (b.hz - b.z) * dt; if (b.hp >= b.max) b.hit.clear(); }
 }
 setInterval(tick, 100);
 
+const bossSnap = (b) => [+b.x.toFixed(2), +b.z.toFixed(2), Math.ceil(b.hp), b.tele > 0 ? 1 : 0, b.dead ? 1 : 0, +b.h.toFixed(2)];
 // kirim keadaan dunia 8x per detik
 setInterval(() => {
   if (!players.size) return;
   const list = [];
-  for (const p of players.values()) if (p.ok) list.push([p.id, p.n, p.l, +p.x.toFixed(2), +p.z.toFixed(2), +p.y.toFixed(2), +p.h.toFixed(2), +p.s.toFixed(1), p.m]);
+  for (const p of players.values()) if (p.ok) list.push([p.id, p.n, p.l, +p.x.toFixed(2), +p.z.toFixed(2), +p.y.toFixed(2), +p.h.toFixed(2), +p.s.toFixed(1), p.m, p.o || 0]);
   cast({
     t: 's', p: list,
     m: mobs.map((m) => [m.id, +m.x.toFixed(2), +m.z.toFixed(2), Math.ceil(m.hp), +m.h.toFixed(2)]),
-    b: [+boss.x.toFixed(2), +boss.z.toFixed(2), Math.ceil(boss.hp), boss.tele > 0 ? 1 : 0, boss.dead ? 1 : 0, +boss.h.toFixed(2)],
+    b: bossSnap(boss), b2: bossSnap(boss2),
     w: [+W.tod.toFixed(3), W.day, W.rain],
     g: plots.map((g) => +g.toFixed(2)),
   });
@@ -283,7 +278,7 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1024 });
 wss.on('connection', (ws) => {
   if (players.size >= MAX_PLAYERS) { ws.close(1013, 'penuh'); return; }
-  const p = { id: nextId++, ws, n: 'Tamu', l: 0, x: -14, z: 8, y: 0, h: 0, s: 0, m: 0, ok: false, last: Date.now(), chatAt: 0, emoAt: 0, hits: 0, msgs: 0 };
+  const p = { id: nextId++, ws, n: 'Tamu', l: 0, x: -14, z: 8, y: 0, h: 0, s: 0, m: 0, ok: false, last: Date.now(), chatAt: 0, emoAt: 0, giveAt: 0, o: 0, hits: 0, msgs: 0 };
   players.set(p.id, p);
   send(p, { t: 'hi', id: p.id });
 
@@ -294,17 +289,20 @@ wss.on('connection', (ws) => {
     try { d = JSON.parse(buf.toString()); } catch (e) { return; }
     if (!d || typeof d !== 'object') return;
     if (d.t === 'j') {
-      p.n = clean(d.n, 14) || 'Tamu'; p.l = num(d.l, 0, 65535) | 0; p.ok = true;
+      p.n = clean(d.n, 14) || 'Tamu'; p.l = num(d.l, 0, 65535) | 0; p.o = num(d.o, 0, 99) | 0; p.ok = true;
+      const key = d.tk ? readToken(d.tk) : null;   // akun dipakai untuk papan balap
+      if (key) getUser(key).then((u) => { if (u) { p.acct = u.display; p.n = u.display; } }).catch(() => {});
     } else if (d.t === 'u') {
-      p.x = num(d.x, -140, 140); p.z = num(d.z, -140, 140); p.y = num(d.y, -2, 20);
-      p.h = num(d.h, -10, 10); p.s = num(d.s, 0, 40); p.m = num(d.m, 0, 3) | 0;
+      p.x = num(d.x, -140, 140); p.z = num(d.z, -140, 230); p.y = num(d.y, -2, 20);
+      p.h = num(d.h, -10, 10); p.s = num(d.s, 0, 40); p.m = num(d.m, 0, 4) | 0;
     } else if (d.t === 'h') {                   // pemain memukul monster / bos
       if (!p.ok || ++p.hits > 14) return;
       const dmg = Math.round(num(d.d, 1, 150));
-      if (d.i === 'b') {
-        if (boss.dead || Math.hypot(p.x - boss.x, p.z - boss.z) > 40) return;
-        boss.hp -= dmg; boss.hit.add(p.id);
-        if (boss.hp <= 0) { boss.dead = true; boss.respawn = 300; boss.tele = 0; cast({ t: 'bk', ids: [...boss.hit] }); boss.hit.clear(); }
+      if (d.i === 'b' || d.i === 'b2') {
+        const B = d.i === 'b' ? boss : boss2;
+        if (B.dead || Math.hypot(p.x - B.x, p.z - B.z) > 40) return;
+        B.hp -= dmg; B.hit.add(p.id);
+        if (B.hp <= 0) { B.dead = true; B.respawn = B.rsp; B.tele = 0; cast({ t: 'bk', k: B.k, ids: [...B.hit] }); B.hit.clear(); }
       } else {
         const m = mobs.find((q) => q.id === d.i); if (!m || Math.hypot(p.x - m.x, p.z - m.z) > 40) return;
         m.hp -= dmg;
@@ -315,6 +313,28 @@ wss.on('connection', (ws) => {
     } else if (d.t === 'hv') {                  // panen kebun bersama
       const i = num(d.i, 0, plots.length - 1) | 0;
       if (plots[i] >= 1) { plots[i] = 0; send(p, { t: 'hv', i }); }
+    } else if (d.t === 'rs') {                  // mulai balapan: waktu dihitung server
+      if (p.m === 1 && Math.hypot(p.x + 14, p.z - 26) < 16) p.raceT = Date.now();
+    } else if (d.t === 'rf') {                  // finish balapan
+      const ms = p.raceT ? Date.now() - p.raceT : 0; p.raceT = 0;
+      if (ms < 12000 || ms > 3600000 || Math.hypot(p.x + 14, p.z - 26) > 16) return;
+      (async () => { if (p.acct) await raceSet(p.acct, ms); send(p, { t: 'rr', ms, top: await raceTop() }); })().catch(() => {});
+    } else if (d.t === 'tr') {                  // tawaran tukar barang
+      const now = Date.now(); if (now - p.giveAt < 350 || !p.ok) return; p.giveAt = now;
+      const q = players.get(d.to | 0); if (!q || !q.ok || q === p || Math.hypot(q.x - p.x, q.z - p.z) > 10) return;
+      const K = ['c10', 'c50', 'f', 'r', 'p']; if (!K.includes(d.g) || !K.includes(d.w) || d.g === d.w) return;
+      send(q, { t: 'tr', from: p.id, n: p.n, g: d.g, w: d.w, v: Math.round(num(d.v, 1, 300)) });
+    } else if (d.t === 'ta') {                  // jawaban tawaran tukar
+      const q = players.get(d.to | 0); if (!q || !q.ok || q === p) return;
+      send(q, { t: 'ta', from: p.id, ok: d.ok ? 1 : 0, v: Math.round(num(d.v, 1, 300)) });
+    } else if (d.t === 'o') {                   // ganti pakaian
+      p.o = num(d.o, 0, 99) | 0;
+    } else if (d.t === 'g') {                   // beri barang ke pemain di dekatnya
+      const now = Date.now(); if (now - p.giveAt < 350 || !p.ok) return; p.giveAt = now;
+      const q = players.get(d.to | 0); if (!q || !q.ok || q === p || Math.hypot(q.x - p.x, q.z - p.z) > 10) return;
+      const k = String(d.k); if (!['c', 'f', 'r', 'p'].includes(k)) return;
+      const n = k === 'c' ? Math.round(num(d.n, 1, 100)) : k === 'f' ? Math.round(num(d.n, 1, 300)) : 1;
+      send(q, { t: 'g', from: p.n, k, n });
     } else if (d.t === 'e') {                   // emote
       const now = Date.now(); if (now - p.emoAt < 500) return; p.emoAt = now;
       cast({ t: 'e', id: p.id, k: num(d.k, 0, 3) | 0 });
