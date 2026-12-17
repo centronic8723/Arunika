@@ -261,7 +261,7 @@ wss.on('connection', (ws) => {
     if (d.t === 'j') {
       p.n = clean(d.n, 14) || 'Tamu'; p.l = num(d.l, 0, 65535) | 0; p.ok = true;
     } else if (d.t === 'u') {
-      p.x = num(d.x, -140, 140); p.z = num(d.z, -140, 140); p.y = num(d.y, 0, 20);
+      p.x = num(d.x, -140, 140); p.z = num(d.z, -140, 140); p.y = num(d.y, -2, 20);
       p.h = num(d.h, -10, 10); p.s = num(d.s, 0, 40); p.m = num(d.m, 0, 3) | 0;
     } else if (d.t === 'h') {                   // pemain memukul monster / bos
       const now = Date.now(); if (now - p.hitAt < 140 || !p.ok) return; p.hitAt = now;
