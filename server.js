@@ -22,6 +22,7 @@ async function initStore() {
     const local = /localhost|127\.0\.0\.1|railway\.internal/.test(DB_URL);
     pool = new Pool({ connectionString: DB_URL, ssl: local ? false : { rejectUnauthorized: false }, max: 5 });
     await pool.query('CREATE TABLE IF NOT EXISTS arunika_users (name TEXT PRIMARY KEY, display TEXT NOT NULL, pass TEXT NOT NULL, save JSONB, updated TIMESTAMPTZ DEFAULT now())');
+    await pool.query('CREATE TABLE IF NOT EXISTS arunika_race (name TEXT PRIMARY KEY, ms INTEGER NOT NULL)');
     console.log('Akun disimpan di Postgres');
   } else {
     try { mem = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch (e) { mem = { users: {} }; }
@@ -40,6 +41,14 @@ async function createUser(key, display, pass) {
 async function setSave(key, save) {
   if (pool) { await pool.query('UPDATE arunika_users SET save=$2, updated=now() WHERE name=$1', [key, JSON.stringify(save)]); return; }
   if (mem.users[key]) { mem.users[key].save = save; memDirty = true; }
+}
+async function raceTop() {
+  if (pool) { const r = await pool.query('SELECT name, ms FROM arunika_race ORDER BY ms ASC LIMIT 10'); return r.rows; }
+  return Object.entries(mem.race || {}).map(([name, ms]) => ({ name, ms })).sort((a, b) => a.ms - b.ms).slice(0, 10);
+}
+async function raceSet(name, ms) {
+  if (pool) { await pool.query('INSERT INTO arunika_race (name, ms) VALUES ($1,$2) ON CONFLICT (name) DO UPDATE SET ms = LEAST(arunika_race.ms, EXCLUDED.ms)', [name, ms]); return; }
+  mem.race = mem.race || {}; if (!mem.race[name] || ms < mem.race[name]) { mem.race[name] = ms; memDirty = true; }
 }
 function hashPass(pw) { const salt = crypto.randomBytes(16).toString('hex'); return salt + ':' + crypto.scryptSync(pw, salt, 32).toString('hex'); }
 function checkPass(pw, stored) {
@@ -109,6 +118,17 @@ app.post('/api/save', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+app.get('/api/race', wrap(async (req, res) => res.json({ top: await raceTop() })));
+app.post('/api/race', wrap(async (req, res) => {
+  const key = readToken(req.body && req.body.token);
+  const u = key && await getUser(key);
+  if (!u) return res.status(401).json({ error: 'Sesi habis, masuk lagi.' });
+  const ms = Math.round(Number(req.body.ms));
+  if (!(ms >= 12000 && ms <= 3600000)) return res.status(400).json({ error: 'Waktu tidak valid.' });
+  await raceSet(u.display, ms);
+  res.json({ top: await raceTop() });
+}));
+
 /* ---------------- dunia bersama ---------------- */
 const LAKE = { x: -58, z: -34 };
 const lakeR = (a) => 21 + 3 * Math.sin(3 * a + .5) + 1.6 * Math.sin(5 * a + 1.3);
@@ -156,7 +176,8 @@ const dayF = (tod) => { const el = Math.sin((tod - 6) / 12 * Math.PI), d = Math.
 
 const W = { tod: 8.5, day: 1, rain: 0, rainT: 150 };
 const plots = new Array(9).fill(1);
-let mobs = [], mobId = 1, spawnT = 3;
+let mobs = [], mobId = 1, spawnT = 3, evT = 600, evK = 1;
+const EVS = [[60, -18, 'Air Mancur'], [-18, 12, 'Alun Desa'], [30, 62, 'Pantai Kelapa'], [-30, -12, 'Tepi Danau']];
 const boss = { hx: -98, hz: -96, x: -98, z: -96, hp: 1200, max: 1200, dead: false, respawn: 0, cd: 2, tele: 0, shot: 2, h: .8, hit: new Set() };
 
 const MAX_PLAYERS = 40;
@@ -180,6 +201,20 @@ function tick() {
   let any = false; for (const p of players.values()) if (p.ok) { any = true; break; }
   if (!any) return;
 
+  // event dunia berkala: hujan koin dan serbuan bayangan, bergantian
+  evT -= dt;
+  if (evT <= 0) {
+    evT = 900; evK = 1 - evK;
+    if (evK === 0) { const e = EVS[Math.floor(Math.random() * EVS.length)]; cast({ t: 'ev', k: 0, x: e[0], z: e[1], n: e[2] }); }
+    else {
+      const z = ZONES[Math.floor(Math.random() * ZONES.length)];
+      for (let i = 0; i < 6; i++) for (let k = 0; k < 12; k++) {
+        const a = Math.random() * 6.283, d = Math.random() * z[2], x = z[0] + Math.cos(a) * d, zz = z[1] + Math.sin(a) * d;
+        if (walkable(x, zz)) { _p.x = x; _p.z = zz; resolve(_p, .7); mobs.push({ id: mobId++, x: _p.x, z: _p.z, hx: z[0], hz: z[1], rad: z[2], tx: _p.x, tz: _p.z, hp: 40, cd: 1, wait: 1, h: 0, stuck: 0 }); break; }
+      }
+      cast({ t: 'ev', k: 1, x: z[0], z: z[1], n: 'tepi hutan' });
+    }
+  }
   // muncul monster
   spawnT -= dt;
   if (spawnT <= 0) {
@@ -248,7 +283,7 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1024 });
 wss.on('connection', (ws) => {
   if (players.size >= MAX_PLAYERS) { ws.close(1013, 'penuh'); return; }
-  const p = { id: nextId++, ws, n: 'Tamu', l: 0, x: -14, z: 8, y: 0, h: 0, s: 0, m: 0, ok: false, last: Date.now(), chatAt: 0, hitAt: 0, msgs: 0 };
+  const p = { id: nextId++, ws, n: 'Tamu', l: 0, x: -14, z: 8, y: 0, h: 0, s: 0, m: 0, ok: false, last: Date.now(), chatAt: 0, emoAt: 0, hits: 0, msgs: 0 };
   players.set(p.id, p);
   send(p, { t: 'hi', id: p.id });
 
@@ -264,8 +299,8 @@ wss.on('connection', (ws) => {
       p.x = num(d.x, -140, 140); p.z = num(d.z, -140, 140); p.y = num(d.y, -2, 20);
       p.h = num(d.h, -10, 10); p.s = num(d.s, 0, 40); p.m = num(d.m, 0, 3) | 0;
     } else if (d.t === 'h') {                   // pemain memukul monster / bos
-      const now = Date.now(); if (now - p.hitAt < 140 || !p.ok) return; p.hitAt = now;
-      const dmg = Math.round(num(d.d, 1, 45));
+      if (!p.ok || ++p.hits > 14) return;
+      const dmg = Math.round(num(d.d, 1, 150));
       if (d.i === 'b') {
         if (boss.dead || Math.hypot(p.x - boss.x, p.z - boss.z) > 40) return;
         boss.hp -= dmg; boss.hit.add(p.id);
@@ -280,6 +315,9 @@ wss.on('connection', (ws) => {
     } else if (d.t === 'hv') {                  // panen kebun bersama
       const i = num(d.i, 0, plots.length - 1) | 0;
       if (plots[i] >= 1) { plots[i] = 0; send(p, { t: 'hv', i }); }
+    } else if (d.t === 'e') {                   // emote
+      const now = Date.now(); if (now - p.emoAt < 500) return; p.emoAt = now;
+      cast({ t: 'e', id: p.id, k: num(d.k, 0, 3) | 0 });
     } else if (d.t === 'c') {
       const now = Date.now(); if (now - p.chatAt < 800) return; p.chatAt = now;
       const m = clean(d.m, 80); if (m) cast({ t: 'c', id: p.id, n: p.n, m });
@@ -290,7 +328,7 @@ wss.on('connection', (ws) => {
 });
 setInterval(() => {
   const now = Date.now();
-  for (const p of players.values()) { p.msgs = 0; if (now - p.last > 45000) { try { p.ws.terminate(); } catch (e) {} players.delete(p.id); } }
+  for (const p of players.values()) { p.msgs = 0; p.hits = 0; if (now - p.last > 45000) { try { p.ws.terminate(); } catch (e) {} players.delete(p.id); } }
 }, 1000);
 
 const PORT = process.env.PORT || 3000;
